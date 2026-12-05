@@ -1,10 +1,8 @@
 import * as TaskManager from 'expo-task-manager';
 import * as BackgroundFetch from 'expo-background-fetch';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import axios from 'axios';
+import { syncDeviceCallLogs } from './apiClient';
 
 export const BACKGROUND_CALL_SYNC_TASK = 'TRIVEN_BACKGROUND_CALL_SYNC';
-const API_BASE_URL = 'https://xluxtriven.de/api/v1';
 
 let CallLog = null;
 try {
@@ -17,50 +15,11 @@ try {
 // Define the 20-minute background task
 TaskManager.defineTask(BACKGROUND_CALL_SYNC_TASK, async () => {
   try {
-    const token = await AsyncStorage.getItem('token');
-    if (!token) {
-      console.log('[BackgroundFetch] No active login token found');
+    const result = await syncDeviceCallLogs(CallLog);
+    if (result.status === 'no_token' || result.status === 'no_data') {
       return BackgroundFetch.BackgroundFetchResult.NoData;
     }
-
-    if (!CallLog || typeof CallLog.load !== 'function') {
-      console.log('[BackgroundFetch] CallLog native module is unavailable');
-      return BackgroundFetch.BackgroundFetchResult.Failed;
-    }
-
-    const logs = await CallLog.load(100);
-    if (!logs || logs.length === 0) {
-      console.log('[BackgroundFetch] No call logs found to sync');
-      return BackgroundFetch.BackgroundFetchResult.NoData;
-    }
-
-    const payload = logs.map((log) => {
-      let type = 'outgoing';
-      if (log.type === 'INCOMING') type = 'incoming';
-      if (log.type === 'MISSED') type = 'missed';
-      if (log.type === 'REJECTED') type = 'rejected';
-
-      return {
-        phone: log.phoneNumber,
-        callType: type,
-        duration: parseInt(log.duration || 0, 10),
-        timestamp: new Date(parseInt(log.timestamp, 10)).toISOString(),
-      };
-    });
-
-    await axios.post(
-      `${API_BASE_URL}/call-logs/sync`,
-      { logs: payload },
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        timeout: 15000,
-      }
-    );
-
-    const now = new Date().toISOString();
-    await AsyncStorage.setItem('lastSyncTime', now);
-    console.log('[BackgroundFetch] Successfully synced call logs at', now);
-
+    console.log('[BackgroundFetch] Synced calls:', result.synced, 'at', result.syncedAt);
     return BackgroundFetch.BackgroundFetchResult.NewData;
   } catch (err) {
     console.log('[BackgroundFetch] Sync error:', err.message);
@@ -86,4 +45,3 @@ export const registerBackgroundSync = async () => {
     console.log('[BackgroundFetch] Registration error:', error.message);
   }
 };
-
