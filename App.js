@@ -386,6 +386,7 @@ export default function App() {
 
       if (logsRes.data?.data?.logs) {
         setCrmLogs(logsRes.data.data.logs);
+        reconcileRemindersWithCalls(logsRes.data.data.logs, localLogs);
       }
 
       if (attRes?.data?.data) {
@@ -474,6 +475,42 @@ export default function App() {
     }
   };
 
+  // Remove reminders only once an actual callback to that phone is detected
+  const reconcileRemindersWithCalls = async (serverLogs = [], deviceLogs = []) => {
+    try {
+      const raw = await AsyncStorage.getItem('callReminders');
+      if (!raw) return;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list) || list.length === 0) return;
+
+      const allCalls = [
+        ...serverLogs.map((l) => ({
+          phone: String(l.phoneNumber || '').replace(/\D/g, '').slice(-10),
+          ts: new Date(l.timestamp).getTime(),
+          isCallback: l.callType === 'outgoing' || (l.callType === 'incoming' && l.duration > 0),
+        })),
+        ...deviceLogs.map((l) => ({
+          phone: String(l.phoneNumber || '').replace(/\D/g, '').slice(-10),
+          ts: parseInt(l.timestamp || 0, 10),
+          isCallback: l.type === 'OUTGOING' || (l.type === 'INCOMING' && parseInt(l.duration || 0, 10) > 0),
+        })),
+      ];
+
+      const remaining = list.filter((r) => {
+        const cleanTarget = String(r.phoneNumber || '').replace(/\D/g, '').slice(-10);
+        const createdAt = r.createdAt || 0;
+        const calledBack = allCalls.some(
+          (c) => c.isCallback && c.phone === cleanTarget && c.ts > createdAt
+        );
+        return !calledBack;
+      });
+
+      if (remaining.length !== list.length) {
+        await AsyncStorage.setItem('callReminders', JSON.stringify(remaining));
+      }
+    } catch {}
+  };
+
   const checkDueReminders = async () => {
     try {
       const raw = await AsyncStorage.getItem('callReminders');
@@ -483,17 +520,22 @@ export default function App() {
 
       const now = Date.now();
       const due = list.filter((r) => r.dueAt <= now);
-      const upcoming = list.filter((r) => r.dueAt > now);
       if (due.length > 0) {
-        await AsyncStorage.setItem('callReminders', JSON.stringify(upcoming));
         const first = due[0];
+        // Snooze by 10 minutes instead of deleting — only clears when callback is detected
+        const updated = list.map((r) =>
+          r.phoneNumber === first.phoneNumber && r.dueAt === first.dueAt
+            ? { ...r, dueAt: now + 10 * 60 * 1000 }
+            : r
+        );
+        await AsyncStorage.setItem('callReminders', JSON.stringify(updated));
         Alert.alert(
           'Callback Reminder',
           `Time to call ${first.leadName || 'Customer'} (${first.phoneNumber})${
             first.note ? `\nNote: ${first.note}` : ''
           }`,
           [
-            { text: 'Later', style: 'cancel' },
+            { text: 'Snooze 10m', style: 'cancel' },
             { text: 'Call Now', onPress: () => handleDial(first.phoneNumber, first.leadName) },
           ]
         );
@@ -503,8 +545,9 @@ export default function App() {
 
   const scheduleCallReminder = async (phoneNumber, leadName, choice, note) => {
     if (!choice) return;
-    let dueAt = Date.now() + 15 * 60 * 1000;
-    if (choice === '1h') dueAt = Date.now() + 60 * 60 * 1000;
+    const createdAt = Date.now();
+    let dueAt = createdAt + 15 * 60 * 1000;
+    if (choice === '1h') dueAt = createdAt + 60 * 60 * 1000;
     if (choice === 'tomorrow') {
       const d = new Date();
       d.setDate(d.getDate() + 1);
@@ -515,7 +558,7 @@ export default function App() {
     try {
       const raw = await AsyncStorage.getItem('callReminders');
       const list = raw ? JSON.parse(raw) : [];
-      list.push({ phoneNumber, leadName, dueAt, note });
+      list.push({ phoneNumber, leadName, dueAt, createdAt, note });
       await AsyncStorage.setItem('callReminders', JSON.stringify(list));
 
       try {
