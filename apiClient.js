@@ -173,7 +173,7 @@ export const syncDeviceCallLogs = async (CallLogModule, options = {}) => {
     // Still send lightweight heartbeat so Admin knows the phone is online & syncing
     try {
       await api.post('/call-logs/sync', { logs: [], deviceHealth });
-    } catch {}
+    } catch { }
     return { status: 'no_data', synced: 0, logs: rawLogs };
   }
 
